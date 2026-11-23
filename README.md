@@ -67,12 +67,17 @@ for setup only; all application code was built during the build week,
 - **Per-user scoping.** Cards are scoped to the paired user who brought
   the bot to a chat: the user who added the bot to a group owns that
   group's cards, and a DM belongs to its user. Another paired user cannot
-  see, approve, or dismiss those cards. The limit: chats where Telegram
-  does not identify who added the bot (channels, whose posts carry no
-  user) and rows ingested before ownership existed have no recorded
-  owner, and their cards are visible to any paired user. In the current
-  deployment there is exactly one operator, so this is a design limit
-  stated plainly, not a live exposure.
+  see, approve, or dismiss those cards. Rows ingested before ownership
+  existed were backfilled where the stored evidence identifies the owner
+  unambiguously (`scripts/backfill-chat-owners.mjs`): in the live
+  deployment the operator's DM and the "Testing." group are owned, and a
+  second paired session gets a 404 on that group's cards. The remaining
+  limit: chats where Telegram does not identify who added the bot
+  (channels, whose posts carry no user) and seeded test-fixture rows,
+  whose sender is not a real paired user, have no recorded owner, and
+  their cards are visible to any paired user. In the current deployment
+  there is exactly one operator, so this is a design limit stated
+  plainly, not a live exposure.
 - **Sessions expire.** A pairing session lasts 30 days, then the app must
   pair again. Pairing codes are single-use, expire in 10 minutes, and are
   generated with a cryptographic random source.
@@ -133,7 +138,7 @@ cp .env.example .env   # fill in TELEGRAM_BOT_TOKEN and GEMINI_API_KEY
 npm install
 npm run server         # backend + bot polling on 127.0.0.1:8797
 npm run dev            # glasses app dev server (Vite, proxies /api)
-npm run test:server    # API, triage, DB, bot and scoping tests (22)
+npm run test:server    # API, triage, DB, bot, scoping and backfill tests (24)
 ```
 
 Production on a VPS: run `server/index.mjs` under PM2
