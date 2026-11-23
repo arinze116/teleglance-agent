@@ -1,5 +1,5 @@
 import http from 'node:http'
-import { claimPairingCode, userForToken, topCard, setStatus, getMessage, setDelivery, briefCounts } from './db.mjs'
+import { claimPairingCode, userForToken, topCard, setStatus, revertStatus, getMessage, setDelivery, briefCounts, canSeeChat } from './db.mjs'
 
 const cardJson = (row) => row ? {
   id: row.id, sender: row.sender_name || 'Unknown', chat: row.chat_title || row.telegram_chat_id,
@@ -38,41 +38,48 @@ export function createApp(db, opts = {}) {
       const userId = userForToken(db, auth)
       if (!userId) return send(401, { error: 'unauthorized' })
 
-      if (req.method === 'GET' && p === '/api/cards/top') return send(200, { card: cardJson(topCard(db)) })
+      if (req.method === 'GET' && p === '/api/cards/top') return send(200, { card: cardJson(topCard(db, 0, userId)) })
       if (req.method === 'GET' && p === '/api/cards/next') {
         const after = Number(url.searchParams.get('after') || 0)
         if (!Number.isInteger(after) || after < 0) return send(400, { error: 'invalid_after' })
-        return send(200, { card: cardJson(topCard(db, after)) })
+        return send(200, { card: cardJson(topCard(db, after, userId)) })
       }
-      if (req.method === 'GET' && p === '/api/brief') return send(200, { brief: briefCounts(db) })
+      if (req.method === 'GET' && p === '/api/brief') return send(200, { brief: briefCounts(db, userId) })
 
       const m = p.match(/^\/api\/cards\/(\d+)\/(approve|dismiss)$/)
       if (req.method === 'POST' && m) {
         const id = Number(m[1])
+        const existing = getMessage(db, id)
+        // A card from a chat owned by another paired user is invisible to
+        // this user: same 404 as a missing or handled card, nothing leaks.
+        if (!existing || !canSeeChat(db, existing.telegram_chat_id, userId)) {
+          return send(404, { error: 'card_not_pending' })
+        }
         if (m[2] === 'dismiss') {
           const ok = setStatus(db, id, 'dismissed')
           if (!ok) return send(404, { error: 'card_not_pending' })
-          return send(200, { ok: true, next: cardJson(topCard(db)) })
+          return send(200, { ok: true, next: cardJson(topCard(db, 0, userId)) })
         }
-        // Approve: if a draft reply exists and a sender is wired, the bot
-        // posts it to the originating chat first. A failed post keeps the
-        // card pending and records the failure; the card never vanishes.
+        // Approve: claim the card first (status flip is atomic), so two
+        // concurrent approves cannot both post the reply. If the post then
+        // fails, the claim is reverted: the card returns to pending with
+        // the failure recorded, and never vanishes.
+        const claimed = setStatus(db, id, 'approved')
+        if (!claimed) return send(404, { error: 'card_not_pending' })
         const row = getMessage(db, id)
-        if (!row || row.status !== 'pending') return send(404, { error: 'card_not_pending' })
         if (row.draft_reply && opts.sendReply) {
           try {
             await opts.sendReply(row.telegram_chat_id, row.draft_reply, row.telegram_message_id)
             setDelivery(db, id, 'sent')
           } catch {
             setDelivery(db, id, 'failed', 'telegram_delivery_failed')
+            revertStatus(db, id, 'approved')
             return send(502, { error: 'delivery_failed', card: cardJson(getMessage(db, id)) })
           }
         } else if (row.draft_reply) {
           setDelivery(db, id, 'skipped_no_sender')
         }
-        const ok = setStatus(db, id, 'approved')
-        if (!ok) return send(404, { error: 'card_not_pending' })
-        return send(200, { ok: true, delivered: row.draft_reply ? true : false, next: cardJson(topCard(db)) })
+        return send(200, { ok: true, delivered: row.draft_reply ? true : false, next: cardJson(topCard(db, 0, userId)) })
       }
       return send(404, { error: 'not_found' })
     } catch {

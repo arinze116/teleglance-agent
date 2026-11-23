@@ -1,4 +1,4 @@
-import { upsertUser, createPairingCode, ingestMessage, setTriage, getKv, setKv } from './db.mjs'
+import { upsertUser, createPairingCode, ingestMessage, setTriage, getKv, setKv, setChatOwner } from './db.mjs'
 
 const api = (token, method) => `https://api.telegram.org/bot${token}/${method}`
 
@@ -44,8 +44,21 @@ export async function handleUpdate(db, token, update, opts = {}) {
     return id
   }
 
+  // Ownership: the user who brought the bot to a chat owns that chat for
+  // card scoping. Telegram reports a bot being added via new_chat_members
+  // on a normal message update, with `from` set to the user who added it.
+  const botId = String(token).split(':')[0]
+  if (from && Array.isArray(msg.new_chat_members) &&
+      msg.new_chat_members.some((u) => String(u.id) === botId)) {
+    setChatOwner(db, chat.id, from.id)
+  }
+  if (from && (msg.group_chat_created || msg.supergroup_chat_created)) {
+    setChatOwner(db, chat.id, from.id)
+  }
+
   if (isPrivate && from) {
     upsertUser(db, from)
+    setChatOwner(db, chat.id, from.id)
     if (!text || text.startsWith('/start') || text.startsWith('/pair')) {
       const code = createPairingCode(db, from.id)
       await sendMessage(token, chat.id,
