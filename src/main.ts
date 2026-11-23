@@ -6,84 +6,99 @@ import {
   OsEventTypeList,
 } from '@evenrealities/even_hub_sdk'
 
-// Day 1 (23 Nov 2026): one line of text on the glasses + one input event.
-// Backend, Telegram intake and LLM triage land on Days 2-3; this build
-// proves the app boots in the simulator and input reaches the app.
+// Day 2 (23 Nov 2026): the card now comes from the TeleGlance backend.
+// Tap = approve (status flips in SQLite). Swipe/next and dismiss arrive
+// with the full gesture pass; double-tap exits, as on Day 1.
+// Pairing: if no session token is stored, a pairing code placed in the
+// URL hash (#code=123456, set by the companion/dev page) is claimed once
+// and exchanged for a session token kept in localStorage.
 const bridge = await waitForEvenAppBridge()
 
-let taps = 0
+type Card = { id: number; sender: string; chat: string; text: string } | null
+let card: Card = null
+let statusLine = 'Loading...'
+
+async function api(path: string, method = 'GET'): Promise<any> {
+  const token = localStorage.getItem('teleglance_token') || ''
+  const r = await fetch(`/api${path}`, {
+    method,
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  })
+  if (!r.ok) throw new Error(`api ${r.status}`)
+  return r.json()
+}
+
+async function ensureSession(): Promise<boolean> {
+  if (localStorage.getItem('teleglance_token')) return true
+  const m = location.hash.match(/code=(\d{6})/)
+  if (!m) { statusLine = 'Not paired. DM @teleglancebot for a code.'; return false }
+  const r = await fetch('/api/pair/claim', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code: m[1] }),
+  })
+  if (!r.ok) { statusLine = 'Pairing code rejected.'; return false }
+  const j = await r.json()
+  localStorage.setItem('teleglance_token', j.token)
+  history.replaceState(null, '', location.pathname)
+  return true
+}
 
 function content(): string {
-  return `TeleGlance\n\nNo messages need you yet.\n\nTap to count: ${taps}\nDouble-tap to exit`
+  if (!card) return `TeleGlance\n\nNo messages need you yet.\n\n${statusLine}`
+  const body = `${card.sender} (${card.chat}):\n${card.text}`
+  return `TeleGlance\n\n${body.slice(0, 420)}\n\nTap: approve  Double-tap: exit`
+}
+
+function render() {
+  bridge.textContainerUpgrade(
+    new TextContainerUpgrade({ containerID: 1, containerName: 'main', content: content() }),
+  )
+}
+
+async function loadTop() {
+  try {
+    if (!(await ensureSession())) { card = null; render(); return }
+    const j = await api('/cards/top')
+    card = j.card
+    statusLine = ''
+  } catch { statusLine = 'Backend unreachable.'; card = null }
+  render()
+}
+
+async function approve() {
+  if (!card) return
+  try {
+    const j = await api(`/cards/${card.id}/approve`, 'POST')
+    card = j.next
+  } catch { statusLine = 'Approve failed.' }
+  render()
 }
 
 const mainText = new TextContainerProperty({
-  xPosition: 0,
-  yPosition: 0,
-  width: 576,
-  height: 288,
-  borderWidth: 0,
-  borderColor: 5,
-  paddingLength: 4,
-  containerID: 1,
-  containerName: 'main',
-  content: content(),
-  isEventCapture: 1,
+  xPosition: 0, yPosition: 0, width: 576, height: 288,
+  borderWidth: 0, borderColor: 5, paddingLength: 4,
+  containerID: 1, containerName: 'main', content: content(), isEventCapture: 1,
 })
 
 const result = await bridge.createStartUpPageContainer(
-  new CreateStartUpPageContainer({
-    containerTotalNum: 1,
-    textObject: [mainText],
-  }),
+  new CreateStartUpPageContainer({ containerTotalNum: 1, textObject: [mainText] }),
 )
+if (result !== 0) console.error('[teleglance] createStartUpPageContainer failed:', result)
 
-if (result !== 0) {
-  console.error('[teleglance] createStartUpPageContainer failed:', result)
-} else {
-  console.log('[teleglance] ready')
-}
+await loadTop()
 
 bridge.onEvenHubEvent((event) => {
   const textEvent = event.textEvent
   if (!textEvent || textEvent.containerID !== 1) return
-
   switch (textEvent.eventType) {
     case OsEventTypeList.CLICK_EVENT:
     case undefined:
-      // Canonical tap, per the Even Hub docs (hardware / older simulators).
-      taps += 1
-      console.log(`[teleglance] tap ${taps}`)
-      bridge.textContainerUpgrade(
-        new TextContainerUpgrade({
-          containerID: 1,
-          containerName: 'main',
-          content: content(),
-        }),
-      )
-      break
     case OsEventTypeList.SCROLL_TOP_EVENT:
-      // SIMULATOR QUIRK (0.9.5, observed 23 Nov 2026, SDK 0.0.10 and 0.0.14):
-      // the simulator window's Click button delivers a textEvent on the
-      // capturing container with eventType 1, not CLICK_EVENT (0). Its
-      // Double Click button likewise delivers eventType 2, not
-      // DOUBLE_CLICK_EVENT (3). Treat 1 as a tap here so the tap path works
-      // in the simulator. MUST be re-verified on real G2 hardware before
-      // submission: on hardware a tap should arrive as CLICK_EVENT, and a
-      // real scroll-up (eventType 1) must not be mistaken for a tap.
-      // See SIMULATOR-NOTES.md.
-      taps += 1
-      console.log(`[teleglance] tap ${taps} (sim eventType 1)`)
-      bridge.textContainerUpgrade(
-        new TextContainerUpgrade({
-          containerID: 1,
-          containerName: 'main',
-          content: content(),
-        }),
-      )
+      // Simulator 0.9.5 sends taps as eventType 1; see SIMULATOR-NOTES.md.
+      // MUST be re-verified on real G2 hardware before submission.
+      void approve()
       break
     case OsEventTypeList.DOUBLE_CLICK_EVENT:
-      // Mode 1 shows the system exit-confirmation dialog; required on the root page.
       bridge.shutDownPageContainer(1)
       break
   }
