@@ -39,6 +39,14 @@ export function openDb(dbPath) {
     );
     CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
   `)
+  // Day 3/4 migration: triage + delivery columns (idempotent).
+  const cols = db.prepare(`PRAGMA table_info(messages)`).all().map((r) => r.name)
+  const add = (name, type) => { if (!cols.includes(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`) }
+  add('rank', 'TEXT')
+  add('draft_reply', 'TEXT')
+  add('triage_source', 'TEXT')
+  add('delivery_status', 'TEXT')
+  add('delivery_error', 'TEXT')
   return db
 }
 
@@ -87,13 +95,39 @@ export function ingestMessage(db, m) {
   return Number(info.lastInsertRowid)
 }
 
+export function setTriage(db, id, rank, draftReply, source) {
+  db.prepare('UPDATE messages SET rank=?, draft_reply=?, triage_source=? WHERE id=?')
+    .run(rank, draftReply || null, source || null, id)
+}
+
+export function getMessage(db, id) {
+  return db.prepare('SELECT * FROM messages WHERE id=?').get(id) || null
+}
+
 export function topCard(db, afterId = 0) {
-  return db.prepare(`SELECT * FROM messages WHERE status='pending' AND id>? ORDER BY id ASC LIMIT 1`).get(afterId) || null
+  // Noise-ranked messages never surface as cards.
+  return db.prepare(`SELECT * FROM messages WHERE status='pending' AND id>? AND (rank IS NULL OR rank != 'noise') ORDER BY id ASC LIMIT 1`).get(afterId) || null
 }
 export function setStatus(db, id, status) {
   const info = db.prepare(`UPDATE messages SET status=?, status_changed_at=? WHERE id=? AND status='pending'`)
     .run(status, new Date().toISOString(), id)
   return info.changes > 0
+}
+export function setDelivery(db, id, deliveryStatus, error = null) {
+  db.prepare('UPDATE messages SET delivery_status=?, delivery_error=? WHERE id=?')
+    .run(deliveryStatus, error, id)
+}
+
+// Track 04 brief: what the assistant filtered and what still needs the user.
+export function briefCounts(db) {
+  const one = (sql) => Number(db.prepare(sql).get().c || 0)
+  return {
+    pending: one(`SELECT COUNT(*) c FROM messages WHERE status='pending' AND (rank IS NULL OR rank != 'noise')`),
+    needsReply: one(`SELECT COUNT(*) c FROM messages WHERE status='pending' AND rank='needs-a-reply'`),
+    worthKnowing: one(`SELECT COUNT(*) c FROM messages WHERE status='pending' AND rank='worth-knowing'`),
+    noiseFiltered: one(`SELECT COUNT(*) c FROM messages WHERE rank='noise'`),
+    handled: one(`SELECT COUNT(*) c FROM messages WHERE status IN ('approved','dismissed')`),
+  }
 }
 export function getKv(db, k) { const r = db.prepare('SELECT value FROM kv WHERE key=?').get(k); return r ? r.value : null }
 export function setKv(db, k, v) { db.prepare('INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v)) }

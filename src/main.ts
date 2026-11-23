@@ -6,16 +6,25 @@ import {
   OsEventTypeList,
 } from '@evenrealities/even_hub_sdk'
 
-// Day 2 (23 Nov 2026): the card now comes from the TeleGlance backend.
-// Tap = approve (status flips in SQLite). Swipe/next and dismiss arrive
-// with the full gesture pass; double-tap exits, as on Day 1.
-// Pairing: if no session token is stored, a pairing code placed in the
-// URL hash (#code=123456, set by the companion/dev page) is claimed once
-// and exchanged for a session token kept in localStorage.
+// TeleGlance glasses app (Day 3-5).
+// One card at a time from the backend: the top message that needs you, its
+// AI rank, and the reply already drafted. Gestures:
+//   tap            = approve (the bot posts the drafted reply, Day 4)
+//   scroll down    = next card (peek without acting)
+//   double-tap     = dismiss this card
+// The SDK event list has no long-press event, so dismiss lives on
+// double-tap; see SIMULATOR-NOTES.md for the simulator's event quirks
+// (tap arrives as eventType 1 there). Hardware re-verification is owed.
 const bridge = await waitForEvenAppBridge()
 
-type Card = { id: number; sender: string; chat: string; text: string } | null
+type Card = {
+  id: number; sender: string; chat: string; text: string
+  rank: string | null; draftReply: string | null; deliveryStatus: string | null
+} | null
+type Brief = { pending: number; needsReply: number; worthKnowing: number; noiseFiltered: number; handled: number } | null
+
 let card: Card = null
+let brief: Brief = null
 let statusLine = 'Loading...'
 
 async function api(path: string, method = 'GET'): Promise<any> {
@@ -43,10 +52,21 @@ async function ensureSession(): Promise<boolean> {
   return true
 }
 
+const rankLabel = (rank: string | null) =>
+  rank === 'needs-a-reply' ? 'NEEDS A REPLY' : rank === 'worth-knowing' ? 'WORTH KNOWING' : 'MESSAGE'
+
 function content(): string {
-  if (!card) return `TeleGlance\n\nNo messages need you yet.\n\n${statusLine}`
-  const body = `${card.sender} (${card.chat}):\n${card.text}`
-  return `TeleGlance\n\n${body.slice(0, 420)}\n\nTap: approve  Double-tap: exit`
+  if (!card) {
+    let s = 'TeleGlance\n\nNo messages need you yet.'
+    if (brief) s += `\n\nFiltered as noise: ${brief.noiseFiltered}. Handled: ${brief.handled}.`
+    if (statusLine) s += `\n\n${statusLine}`
+    return s.slice(0, 420)
+  }
+  let s = `TeleGlance - ${rankLabel(card.rank)}\n\n${card.sender} (${card.chat}):\n${card.text}`
+  if (card.draftReply) s += `\n\nReply ready:\n${card.draftReply}`
+  if (card.deliveryStatus === 'failed') s += '\n\nLast send failed. Tap retries.'
+  s += '\n\nTap: send  Down: next  2-tap: dismiss'
+  return s.slice(0, 420)
 }
 
 function render() {
@@ -55,12 +75,17 @@ function render() {
   )
 }
 
+async function loadBrief() {
+  try { const j = await api('/brief'); brief = j.brief } catch { /* brief is decorative */ }
+}
+
 async function loadTop() {
   try {
     if (!(await ensureSession())) { card = null; render(); return }
     const j = await api('/cards/top')
     card = j.card
     statusLine = ''
+    if (!card) await loadBrief()
   } catch { statusLine = 'Backend unreachable.'; card = null }
   render()
 }
@@ -70,7 +95,29 @@ async function approve() {
   try {
     const j = await api(`/cards/${card.id}/approve`, 'POST')
     card = j.next
-  } catch { statusLine = 'Approve failed.' }
+    statusLine = j.delivered ? 'Reply sent.' : ''
+    if (!card) await loadBrief()
+  } catch { statusLine = 'Send failed. Card kept.'; try { const j = await api('/cards/top'); card = j.card } catch { /* keep */ } }
+  render()
+}
+
+async function next() {
+  if (!card) return
+  try {
+    const j = await api(`/cards/next?after=${card.id}`)
+    if (j.card) { card = j.card; statusLine = '' } else { statusLine = 'No more cards.' }
+  } catch { statusLine = 'Next failed.' }
+  render()
+}
+
+async function dismiss() {
+  if (!card) return
+  try {
+    const j = await api(`/cards/${card.id}/dismiss`, 'POST')
+    card = j.next
+    statusLine = ''
+    if (!card) await loadBrief()
+  } catch { statusLine = 'Dismiss failed.' }
   render()
 }
 
@@ -98,8 +145,12 @@ bridge.onEvenHubEvent((event) => {
       // MUST be re-verified on real G2 hardware before submission.
       void approve()
       break
+    case OsEventTypeList.SCROLL_BOTTOM_EVENT:
+      // Simulator's "Double Click" button also arrives as eventType 2.
+      void next()
+      break
     case OsEventTypeList.DOUBLE_CLICK_EVENT:
-      bridge.shutDownPageContainer(1)
+      void dismiss()
       break
   }
 })

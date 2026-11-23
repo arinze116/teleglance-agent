@@ -1,11 +1,11 @@
 import http from 'node:http'
-import { claimPairingCode, userForToken, topCard, setStatus } from './db.mjs'
+import { claimPairingCode, userForToken, topCard, setStatus, getMessage, setDelivery, briefCounts } from './db.mjs'
 
 const cardJson = (row) => row ? {
   id: row.id, sender: row.sender_name || 'Unknown', chat: row.chat_title || row.telegram_chat_id,
   text: row.text, receivedAt: row.received_at, status: row.status,
-  // Day 3 slots: ranking + draft reply will populate these fields.
-  rank: null, draftReply: null,
+  rank: row.rank || null, draftReply: row.draft_reply || null,
+  deliveryStatus: row.delivery_status || null,
 } : null
 
 const attempts = new Map()
@@ -16,7 +16,9 @@ function rateLimited(ip) {
   return list.length > max
 }
 
-export function createApp(db) {
+// opts.sendReply(chatId, text, replyToMessageId) -> Promise (Day 4 write path).
+// Injected so tests can mock Telegram delivery.
+export function createApp(db, opts = {}) {
   return http.createServer(async (req, res) => {
     const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)) }
     try {
@@ -42,11 +44,35 @@ export function createApp(db) {
         if (!Number.isInteger(after) || after < 0) return send(400, { error: 'invalid_after' })
         return send(200, { card: cardJson(topCard(db, after)) })
       }
+      if (req.method === 'GET' && p === '/api/brief') return send(200, { brief: briefCounts(db) })
+
       const m = p.match(/^\/api\/cards\/(\d+)\/(approve|dismiss)$/)
       if (req.method === 'POST' && m) {
-        const ok = setStatus(db, Number(m[1]), m[2] === 'approve' ? 'approved' : 'dismissed')
+        const id = Number(m[1])
+        if (m[2] === 'dismiss') {
+          const ok = setStatus(db, id, 'dismissed')
+          if (!ok) return send(404, { error: 'card_not_pending' })
+          return send(200, { ok: true, next: cardJson(topCard(db)) })
+        }
+        // Approve: if a draft reply exists and a sender is wired, the bot
+        // posts it to the originating chat first. A failed post keeps the
+        // card pending and records the failure; the card never vanishes.
+        const row = getMessage(db, id)
+        if (!row || row.status !== 'pending') return send(404, { error: 'card_not_pending' })
+        if (row.draft_reply && opts.sendReply) {
+          try {
+            await opts.sendReply(row.telegram_chat_id, row.draft_reply, row.telegram_message_id)
+            setDelivery(db, id, 'sent')
+          } catch {
+            setDelivery(db, id, 'failed', 'telegram_delivery_failed')
+            return send(502, { error: 'delivery_failed', card: cardJson(getMessage(db, id)) })
+          }
+        } else if (row.draft_reply) {
+          setDelivery(db, id, 'skipped_no_sender')
+        }
+        const ok = setStatus(db, id, 'approved')
         if (!ok) return send(404, { error: 'card_not_pending' })
-        return send(200, { ok: true, next: cardJson(topCard(db)) })
+        return send(200, { ok: true, delivered: row.draft_reply ? true : false, next: cardJson(topCard(db)) })
       }
       return send(404, { error: 'not_found' })
     } catch {

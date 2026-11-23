@@ -3,7 +3,7 @@ import assert from 'node:assert'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { openDb, upsertUser, createPairingCode, ingestMessage } from '../server/db.mjs'
+import { openDb, upsertUser, createPairingCode, ingestMessage, setTriage, getMessage } from '../server/db.mjs'
 import { createApp } from '../server/app.mjs'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-test-'))
@@ -60,4 +60,55 @@ test('dismiss removes card; empty queue returns null card', async () => {
   assert.equal(d.status, 200)
   const empty = await call('GET', '/api/cards/top', null, token)
   assert.equal(empty.json.card, null)
+})
+
+// ---- Day 3-5 additions: triage fields, delivery, brief ----
+
+test('noise-ranked messages never surface as cards; rank and draft are exposed', async () => {
+  const noiseId = ingestMessage(db, { chatId: -1001, messageId: 10, senderId: 444, senderName: 'Noise', chatTitle: 'Builders', text: 'lol nice' })
+  setTriage(db, noiseId, 'noise', null, 'gemini')
+  const realId = ingestMessage(db, { chatId: -1001, messageId: 11, senderId: 555, senderName: 'Chi', chatTitle: 'Builders', text: 'Can you confirm the venue for Saturday practice?' })
+  setTriage(db, realId, 'needs-a-reply', 'Confirmed, I will be there.', 'gemini')
+  const top = await call('GET', '/api/cards/top', null, token)
+  assert.equal(top.json.card.id, realId)
+  assert.equal(top.json.card.rank, 'needs-a-reply')
+  assert.equal(top.json.card.draftReply, 'Confirmed, I will be there.')
+  const brief = await call('GET', '/api/brief', null, token)
+  assert.equal(brief.status, 200)
+  assert.ok(brief.json.brief.noiseFiltered >= 1)
+  assert.equal(brief.json.brief.needsReply, 1)
+})
+
+test('approve with a sender posts the draft and marks delivery sent', async () => {
+  const sent = []
+  const srv = createApp(db, { sendReply: async (chatId, text) => { sent.push([chatId, text]); return { message_id: 99 } } })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  const b = `http://127.0.0.1:${srv.address().port}`
+  const top = await (await fetch(b + '/api/cards/top', { headers: { authorization: `Bearer ${token}` } })).json()
+  const r = await fetch(`${b}/api/cards/${top.card.id}/approve`, { method: 'POST', headers: { authorization: `Bearer ${token}` } })
+  const j = await r.json()
+  assert.equal(r.status, 200)
+  assert.equal(j.delivered, true)
+  assert.deepEqual(sent, [['-1001', 'Confirmed, I will be there.']])
+  assert.equal(getMessage(db, top.card.id).delivery_status, 'sent')
+  assert.equal(getMessage(db, top.card.id).status, 'approved')
+  srv.close()
+})
+
+test('failed delivery keeps the card pending and records the failure', async () => {
+  const id = ingestMessage(db, { chatId: -1009, messageId: 12, senderId: 666, senderName: 'Dee', chatTitle: 'Far Group', text: 'Please send the invoice today?' })
+  setTriage(db, id, 'needs-a-reply', 'I will send it shortly.', 'gemini')
+  const srv = createApp(db, { sendReply: async () => { throw new Error('chat not found') } })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  const b = `http://127.0.0.1:${srv.address().port}`
+  const r = await fetch(`${b}/api/cards/${id}/approve`, { method: 'POST', headers: { authorization: `Bearer ${token}` } })
+  const j = await r.json()
+  assert.equal(r.status, 502)
+  assert.equal(j.error, 'delivery_failed')
+  const row = getMessage(db, id)
+  assert.equal(row.status, 'pending')
+  assert.equal(row.delivery_status, 'failed')
+  const top = await (await fetch(b + '/api/cards/top', { headers: { authorization: `Bearer ${token}` } })).json()
+  assert.equal(top.card.id, id)
+  srv.close()
 })

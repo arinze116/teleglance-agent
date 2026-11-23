@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "pack": "npm run build && evenhub pack app.json dist",
     "simulate": "evenhub-simulator http://localhost:5173",
-    "test:server": "node --test test/api.test.mjs",
+    "test:server": "node --test \"test/*.test.mjs\"",
     "server": "node server/index.mjs"
   },
   "dependencies": {
