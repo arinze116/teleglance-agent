@@ -17,6 +17,50 @@ week 23 to 29 Nov 2026. Tracks: **01 Messaging and News (Telegram)** and
 for setup only; all application code was built during the build week,
 23 to 29 Nov 2026.
 
+## Try it (for judges)
+
+No access to the author's accounts or backend is needed. Everything
+below runs against the live public deployment:
+
+- **Bot:** https://t.me/teleglancebot
+- **App (public link):** https://node1.taild90918.ts.net:10000/
+
+1. Open the bot link and DM **@teleglancebot**. Send `/pair`. The bot
+   replies with a 6-digit pairing code (single-use; sessions last
+   30 days).
+2. Open the app link with your code on the end, like this:
+   `https://node1.taild90918.ts.net:10000/#code=123456` (use your own
+   code). The app reads the code from the link, pairs to your Telegram,
+   and loads your top card. Nothing is typed on the glasses. In a plain
+   browser the page is the app shell; on the G2, or in the Even Hub
+   simulator pointed at the same link, the card renders on the display.
+3. Add **@teleglancebot** to a Telegram group or channel **as an
+   admin** (admin status is what lets it read the messages). New
+   messages are then ranked automatically: needs-a-reply,
+   worth-knowing, or noise, with a reply drafted for the first kind.
+4. **Channels auto-reply by default:** a needs-a-reply channel post
+   gets its drafted reply posted automatically. **Groups are
+   approve-first:** the card appears in the app; first tap arms the
+   send, second tap posts the reply from the bot account. Send
+   `/auto on` or `/auto off` inside a chat to change that chat's
+   setting.
+
+Verified end to end from the public internet on 23 Nov 2026: the app
+page and its bundle serve at the link above; a fresh pairing code
+claimed at the public API returned a session; and that session loaded
+a real pending card (a group message ranked needs-a-reply, with its
+drafted reply) from the public API. Unauthenticated calls and bad
+codes return 401.
+
+One honest note on the route: the app and API share one public origin
+through Tailscale Funnel (port 10000) to a small gateway on the VPS
+(`scripts/serve-public.mjs`, PM2 app `teleglance-web`) that serves the
+built app and proxies `/api` to the backend, which still binds to
+localhost only. The funnel hostname is stable for as long as the VPS
+keeps its Tailscale node name; if the node were renamed or the funnel
+reconfigured, the link would change and this section would need the
+new one.
+
 ## How it works
 
 1. **Intake.** You add `@teleglancebot` to the groups you want watched, or
@@ -131,13 +175,16 @@ something in front of it must route those calls to the backend:
   Hub simulator on the same VPS as the backend. Vite serves the app and
   proxies `/api` to 127.0.0.1:8797 (see `vite.config.ts`). Every proof in
   this repo was produced over that path.
-- **A packaged app on real glasses** would need the same arrangement at
-  one remove: the `.ehpk` origin whitelisted in Even Hub, and the backend
-  reachable over HTTPS (for example a reverse proxy or tunnel in front of
-  127.0.0.1:8797 on the VPS). That public route is **not** part of the
-  proven demo path and has not been stood up yet; it is deployment work,
-  not a code change, because the app only ever calls relative `/api`
-  paths. Nothing in the app contains a host, a key, or a token.
+- **The public judges' route (stood up 23 Nov 2026):** the production
+  build is served by `scripts/serve-public.mjs` on the VPS, which also
+  proxies `/api` to 127.0.0.1:8797, and Tailscale Funnel exposes that
+  one origin at https://node1.taild90918.ts.net:10000/ (see "Try it
+  (for judges)" above). App and API share the origin, so the relative
+  `/api` calls work unchanged and the claim-to-card flow was verified
+  from the public internet. A packaged `.ehpk` on real glasses would
+  additionally need its origin whitelisted in Even Hub; that hardware
+  path remains untested (no G2 hardware is available to the author).
+  Nothing in the app contains a host, a key, or a token.
 
 The backend binds to localhost only. Session tokens and pairing codes are
 stored SHA-256 hashed; pairing codes are CSPRNG-generated and single-use,
@@ -159,7 +206,10 @@ npm run test:server    # API, triage, DB, bot, scoping, backfill and auto-reply 
 ```
 
 Production on a VPS: run `server/index.mjs` under PM2
-(`pm2 start server/index.mjs --name teleglance-backend`).
+(`pm2 start server/index.mjs --name teleglance-backend`), and the
+public gateway likewise
+(`pm2 start scripts/serve-public.mjs --name teleglance-web`), exposed
+through Tailscale Funnel on port 10000.
 
 ## Demo
 

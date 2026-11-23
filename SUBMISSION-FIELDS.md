@@ -9,7 +9,12 @@ DoraHacks account. That is the only step not done by the build.
 - **Tracks:** 01 Messaging and News (Telegram); 04 AI Assistants and Work
 - **Repository:** https://github.com/arinze116/teleglance-agent (flip to public at submission)
 - **Demo video:** <paste YouTube link after upload>
-- **Live demo:** Even G2 app via Even Hub; simulator walkthrough in the demo video.
+- **Live demo:** Public app link https://node1.taild90918.ts.net:10000/
+  with the bot https://t.me/teleglancebot (DM the bot, /pair, open the
+  app link with #code= and your code). Judges can run the whole loop
+  themselves: channels auto-reply, groups are approve-first from the
+  app. Also packaged for Even G2 via Even Hub; simulator walkthrough
+  in the demo video.
 
 ## Description (paste)
 
