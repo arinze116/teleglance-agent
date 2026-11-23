@@ -3,7 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openDb } from './db.mjs'
 import { createApp } from './app.mjs'
-import { startPolling, sendMessage } from './bot.mjs'
+import { startPolling, sendMessage, getChatMember } from './bot.mjs'
 import { triageMessage } from './triage.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -33,5 +33,11 @@ const sendReply = async (chatId, text, replyToMessageId) => {
   }
 }
 createApp(db, { sendReply }).listen(port, '127.0.0.1', () => console.log(`[teleglance] api on 127.0.0.1:${port}`))
-startPolling(db, token, console, { triage: (m) => triageMessage(m) })
+// /auto in a group is allowed for the recorded chat owner or a group
+// admin; the admin half is checked live against Telegram.
+const isAdmin = async (chatId, userId) => {
+  const m = await getChatMember(token, chatId, userId)
+  return Boolean(m) && (m.status === 'administrator' || m.status === 'creator')
+}
+startPolling(db, token, console, { triage: (m) => triageMessage(m), isAdmin })
 console.log('[teleglance] bot polling started, triage:', process.env.GEMINI_API_KEY ? 'gemini' : 'heuristic-only')

@@ -6,6 +6,7 @@ const cardJson = (row) => row ? {
   text: row.text, receivedAt: row.received_at, status: row.status,
   rank: row.rank || null, draftReply: row.draft_reply || null,
   deliveryStatus: row.delivery_status || null,
+  autoSent: row.auto_sent ? true : false,
 } : null
 
 const attempts = new Map()

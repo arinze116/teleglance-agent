@@ -42,6 +42,12 @@ export function openDb(dbPath) {
       telegram_user_id TEXT NOT NULL,
       linked_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS chat_settings (
+      telegram_chat_id TEXT PRIMARY KEY,
+      auto_reply INTEGER NOT NULL,
+      updated_at TEXT NOT NULL,
+      updated_by TEXT
+    );
     CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
   `)
   // Day 3/4 migration: triage + delivery columns (idempotent).
@@ -52,6 +58,10 @@ export function openDb(dbPath) {
   add('triage_source', 'TEXT')
   add('delivery_status', 'TEXT')
   add('delivery_error', 'TEXT')
+  // Auto-reply marker: 1 when the bot posted the draft itself under a
+  // chat's auto-reply setting, so an auto-sent approval is never mistaken
+  // for a human one in the brief or the history.
+  add('auto_sent', 'INTEGER NOT NULL DEFAULT 0')
   // Sessions expire (30 days). Migration for DBs created before expiry existed.
   const scols = db.prepare(`PRAGMA table_info(sessions)`).all().map((r) => r.name)
   if (!scols.includes('expires_at')) {
@@ -263,5 +273,27 @@ export function briefCounts(db, telegramUserId = null) {
     handled: one(`m.status IN ('approved','dismissed')`),
   }
 }
+// --- Auto-reply settings ---------------------------------------------------
+// Per-chat opt state for automatic replies. Default depends on chat type:
+// channels default ON (a channel has no discussion thread to approve in,
+// and the operator asked for judges to be able to test the bot hands-off),
+// groups and DMs default OFF (approve-first from the glasses). An explicit
+// row in chat_settings always wins over the type default.
+export function autoReplyDefault(chatType) { return chatType === 'channel' }
+export function autoReplyEnabled(db, chatId, chatType) {
+  const r = db.prepare('SELECT auto_reply FROM chat_settings WHERE telegram_chat_id=?').get(String(chatId))
+  if (r) return Number(r.auto_reply) === 1
+  return autoReplyDefault(chatType)
+}
+export function setAutoReply(db, chatId, on, updatedBy = null) {
+  db.prepare(`INSERT INTO chat_settings(telegram_chat_id, auto_reply, updated_at, updated_by)
+    VALUES(?,?,?,?) ON CONFLICT(telegram_chat_id) DO UPDATE SET
+    auto_reply=excluded.auto_reply, updated_at=excluded.updated_at, updated_by=excluded.updated_by`)
+    .run(String(chatId), on ? 1 : 0, new Date().toISOString(), updatedBy == null ? null : String(updatedBy))
+}
+export function setAutoSent(db, id) {
+  db.prepare('UPDATE messages SET auto_sent=1 WHERE id=?').run(id)
+}
+
 export function getKv(db, k) { const r = db.prepare('SELECT value FROM kv WHERE key=?').get(k); return r ? r.value : null }
 export function setKv(db, k, v) { db.prepare('INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v)) }
