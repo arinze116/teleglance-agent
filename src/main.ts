@@ -9,9 +9,10 @@ import {
 // TeleGlance glasses app (Day 3-5).
 // One card at a time from the backend: the top message that needs you, its
 // AI rank, and the reply already drafted. Gestures:
-//   tap            = approve (the bot posts the drafted reply, Day 4)
+//   tap            = arm the send; tap again = send (two-step, Day 6 fix)
 //   scroll down    = next card (peek without acting)
 //   double-tap     = dismiss this card
+//   scroll up      = NEVER sends. It can only arm (see the event switch).
 // The SDK event list has no long-press event, so dismiss lives on
 // double-tap; see SIMULATOR-NOTES.md for the simulator's event quirks
 // (tap arrives as eventType 1 there). Hardware re-verification is owed.
@@ -26,6 +27,25 @@ type Brief = { pending: number; needsReply: number; worthKnowing: number; noiseF
 let card: Card = null
 let brief: Brief = null
 let statusLine = 'Loading...'
+// Two-step send: the first tap arms the send for this card, a second true
+// tap within the window confirms it. Scroll gestures can arm but can never
+// confirm, so no scroll can ever post a reply.
+let armedCardId: number | null = null
+let armedUntil = 0
+let armTimer: ReturnType<typeof setTimeout> | null = null
+
+function disarm() {
+  armedCardId = null
+  armedUntil = 0
+  if (armTimer) { clearTimeout(armTimer); armTimer = null }
+}
+function arm(id: number) {
+  armedCardId = id
+  armedUntil = Date.now() + 10000
+  if (armTimer) clearTimeout(armTimer)
+  armTimer = setTimeout(() => { disarm(); render() }, 10000)
+}
+const isArmed = () => card !== null && armedCardId === card.id && Date.now() < armedUntil
 
 async function api(path: string, method = 'GET'): Promise<any> {
   const token = localStorage.getItem('teleglance_token') || ''
@@ -65,7 +85,11 @@ function content(): string {
   let s = `TeleGlance - ${rankLabel(card.rank)}\n\n${card.sender} (${card.chat}):\n${card.text}`
   if (card.draftReply) s += `\n\nReply ready:\n${card.draftReply}`
   if (card.deliveryStatus === 'failed') s += '\n\nLast send failed. Tap retries.'
-  s += '\n\nTap: send  Down: next  2-tap: dismiss'
+  if (isArmed()) {
+    s += '\n\nARMED: tap again to SEND this reply.\nDown: cancel  2-tap: dismiss'
+  } else {
+    s += '\n\nTap: arm send  Down: next  2-tap: dismiss'
+  }
   return s.slice(0, 420)
 }
 
@@ -92,6 +116,7 @@ async function loadTop() {
 
 async function approve() {
   if (!card) return
+  disarm()
   try {
     const j = await api(`/cards/${card.id}/approve`, 'POST')
     card = j.next
@@ -103,6 +128,7 @@ async function approve() {
 
 async function next() {
   if (!card) return
+  disarm()
   try {
     const j = await api(`/cards/next?after=${card.id}`)
     if (j.card) { card = j.card; statusLine = '' } else { statusLine = 'No more cards.' }
@@ -112,6 +138,7 @@ async function next() {
 
 async function dismiss() {
   if (!card) return
+  disarm()
   try {
     const j = await api(`/cards/${card.id}/dismiss`, 'POST')
     card = j.next
@@ -134,20 +161,39 @@ if (result !== 0) console.error('[teleglance] createStartUpPageContainer failed:
 
 await loadTop()
 
+// Tap handling for the two-step send. canConfirm separates a true tap
+// (CLICK_EVENT, or the SDK's undefined tap) from a scroll-top event: in
+// simulator 0.9.5 the window's Click button emits eventType 1, and on real
+// G2 hardware a scroll-up emits eventType 1 too. A scroll may ARM the send
+// (which keeps the simulator flow usable) but can never CONFIRM it, so no
+// scroll gesture, single or repeated, can ever post a reply. Sending
+// always takes a second, true tap while armed.
+function onTap(canConfirm: boolean) {
+  if (!card) return
+  if (isArmed()) {
+    if (!canConfirm) { render(); return }
+    disarm()
+    void approve()
+    return
+  }
+  arm(card.id)
+  render()
+}
+
 bridge.onEvenHubEvent((event) => {
   const textEvent = event.textEvent
   if (!textEvent || textEvent.containerID !== 1) return
   switch (textEvent.eventType) {
     case OsEventTypeList.CLICK_EVENT:
     case undefined:
+      onTap(true)
+      break
     case OsEventTypeList.SCROLL_TOP_EVENT:
-      // Simulator 0.9.5 sends taps as eventType 1; see SIMULATOR-NOTES.md.
-      // MUST be re-verified on real G2 hardware before submission.
-      void approve()
+      onTap(false)
       break
     case OsEventTypeList.SCROLL_BOTTOM_EVENT:
       // Simulator's "Double Click" button also arrives as eventType 2.
-      void next()
+      if (isArmed()) { disarm(); render() } else { void next() }
       break
     case OsEventTypeList.DOUBLE_CLICK_EVENT:
       void dismiss()
