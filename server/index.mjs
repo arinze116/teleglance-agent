@@ -32,7 +32,10 @@ const sendReply = async (chatId, text, replyToMessageId) => {
     return sendMessage(token, chatId, text)
   }
 }
-createApp(db, { sendReply }).listen(port, '127.0.0.1', () => console.log(`[teleglance] api on 127.0.0.1:${port}`))
+// Pairing confirmation: when a code is claimed in the app, DM the user who
+// owned the code (a user's DM chat id is their user id).
+const notifyPaired = async (telegramUserId, text) => { await sendMessage(token, telegramUserId, text) }
+createApp(db, { sendReply, notifyPaired }).listen(port, '127.0.0.1', () => console.log(`[teleglance] api on 127.0.0.1:${port}`))
 // /auto in a group is allowed for the recorded chat owner or a group
 // admin; the admin half is checked live against Telegram.
 const isAdmin = async (chatId, userId) => {

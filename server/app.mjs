@@ -17,8 +17,14 @@ function rateLimited(ip) {
   return list.length > max
 }
 
+// Sent by DM the moment a pairing code is successfully claimed in the app,
+// so the user sees the acceptance back in Telegram (Arinze's demo flow:
+// code, activate in the app, bot confirms in Telegram).
+export const PAIRED_MESSAGE = "You're paired. Your glasses app is connected, and your cards will appear there. Add me to a group or channel as an admin and I'll start triaging."
+
 // opts.sendReply(chatId, text, replyToMessageId) -> Promise (Day 4 write path).
-// Injected so tests can mock Telegram delivery.
+// opts.notifyPaired(telegramUserId, text) -> Promise: pairing confirmation DM.
+// Both injected so tests can mock Telegram delivery.
 export function createApp(db, opts = {}) {
   return http.createServer(async (req, res) => {
     const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)) }
@@ -32,6 +38,14 @@ export function createApp(db, opts = {}) {
         const body = await readJson(req)
         const out = claimPairingCode(db, body && body.code)
         if (!out) return send(401, { error: 'invalid_or_expired_code' })
+        // Exactly once per successful claim: claimPairingCode only succeeds
+        // on the first, unexpired use of a code (used_at gate), and failed
+        // or repeated claims return above, so this DM can never spam.
+        // A failed DM must not fail the claim itself: the pairing is done.
+        if (opts.notifyPaired) {
+          try { await opts.notifyPaired(out.telegramUserId, PAIRED_MESSAGE) }
+          catch (e) { console.error('[teleglance] pairing confirmation DM failed:', e.message) }
+        }
         return send(200, { token: out.token })
       }
 

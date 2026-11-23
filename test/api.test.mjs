@@ -37,6 +37,29 @@ test('pairing claim issues a session token; bad code rejected', async () => {
   assert.equal(reuse.status, 401)
 })
 
+test('successful claim DMs the pairing confirmation exactly once; failed and repeated claims do not', async () => {
+  const notes = []
+  const srv = createApp(db, { notifyPaired: async (userId, text) => { notes.push([userId, text]) } })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  const b = `http://127.0.0.1:${srv.address().port}`
+  const post = async (code) => {
+    const r = await fetch(b + '/api/pair/claim', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) })
+    return r.status
+  }
+  try {
+    upsertUser(db, { id: 777, username: 'pairer', first_name: 'Pair' })
+    const code = createPairingCode(db, 777)
+    assert.equal(await post('000000'), 401)
+    assert.equal(notes.length, 0, 'failed claim sends no DM')
+    assert.equal(await post(code), 200)
+    assert.equal(notes.length, 1, 'successful claim sends exactly one DM')
+    assert.equal(String(notes[0][0]), '777', 'DM goes to the user who owned the code')
+    assert.match(notes[0][1], /You're paired/)
+    assert.equal(await post(code), 401)
+    assert.equal(notes.length, 1, 'repeated claim sends no second DM')
+  } finally { srv.close() }
+})
+
 test('cards require auth', async () => {
   const r = await call('GET', '/api/cards/top')
   assert.equal(r.status, 401)
