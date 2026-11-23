@@ -57,10 +57,18 @@ async function api(path: string, method = 'GET'): Promise<any> {
   return r.json()
 }
 
-async function ensureSession(): Promise<boolean> {
-  if (localStorage.getItem('teleglance_token')) return true
+// A pairing code in the link is a fresh pairing intent. It must be claimed
+// even when this browser already holds a session token from an earlier
+// pairing (the 2026-11-23 live-take bug: a stored token made ensureSession
+// skip the claim entirely, so the new code was never used and no pairing
+// confirmation DM was sent). Each distinct code is attempted at most once;
+// a hash-only navigation (no page reload) is handled by the hashchange
+// listener below, which re-runs the claim for the new code.
+let lastCodeAttempt = ''
+async function claimFromHash(): Promise<boolean> {
   const m = location.hash.match(/code=(\d{6})/)
-  if (!m) { statusLine = 'Not paired. DM @teleglancebot for a code.'; return false }
+  if (!m || m[1] === lastCodeAttempt) return false
+  lastCodeAttempt = m[1]
   const r = await fetch('/api/pair/claim', {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ code: m[1] }),
@@ -70,6 +78,13 @@ async function ensureSession(): Promise<boolean> {
   localStorage.setItem('teleglance_token', j.token)
   history.replaceState(null, '', location.pathname)
   return true
+}
+
+async function ensureSession(): Promise<boolean> {
+  if (await claimFromHash()) return true
+  if (localStorage.getItem('teleglance_token')) return true
+  if (!location.hash.match(/code=(\d{6})/)) statusLine = 'Not paired. DM @teleglancebot for a code.'
+  return false
 }
 
 const rankLabel = (rank: string | null) =>
@@ -179,6 +194,13 @@ function onTap(canConfirm: boolean) {
   arm(card.id)
   render()
 }
+
+// Hash-only navigation does not reload the page or re-run this module, so
+// without this listener a corrected or newly pasted #code= link would never
+// be claimed. When the hash gains a new code, claim it and refresh the card.
+window.addEventListener('hashchange', () => {
+  void (async () => { if (await claimFromHash()) await loadTop() })()
+})
 
 bridge.onEvenHubEvent((event) => {
   const textEvent = event.textEvent
