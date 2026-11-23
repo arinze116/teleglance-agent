@@ -153,6 +153,60 @@ export function canSeeChat(db, chatId, telegramUserId) {
   return owner === null || owner === String(telegramUserId)
 }
 
+// --- Ownership backfill ---------------------------------------------------
+// Rows ingested before ownership existed carry no chat_owners entry, so in
+// a deployment that predates scoping every chat reads as unowned. The owner
+// of such a chat can still be inferred where the stored evidence is
+// unambiguous:
+//   - a DM chat belongs to its user: a private chat id IS the user id, and
+//     the chat's stored messages come from that user;
+//   - a group chat whose stored messages all come from one sender belongs
+//     to that sender, provided the sender is a real paired user of the bot,
+//     evidenced by their own DM chat existing in the store (only a real
+//     Telegram user who has talked to the bot has one).
+// Seeded fixture rows and channel posts do not meet that bar and stay
+// unowned, per the documented fallback. First owner wins (setChatOwner is
+// INSERT OR IGNORE), so this only fills gaps, never transfers ownership,
+// and is safe to re-run. Returns one decision record per chat.
+export function backfillChatOwners(db) {
+  const chatIds = db.prepare('SELECT DISTINCT telegram_chat_id FROM messages')
+    .all().map((r) => r.telegram_chat_id)
+  const dmChatIds = new Set(db.prepare(
+    `SELECT DISTINCT telegram_chat_id FROM messages WHERE telegram_chat_id NOT LIKE '-%'`)
+    .all().map((r) => r.telegram_chat_id))
+  const results = []
+  for (const chatId of chatIds) {
+    const existing = chatOwner(db, chatId)
+    if (existing !== null) {
+      results.push({ chatId, outcome: 'already-owned', owner: existing })
+      continue
+    }
+    const senders = db.prepare(
+      'SELECT DISTINCT sender_id FROM messages WHERE telegram_chat_id=? AND sender_id IS NOT NULL')
+      .all(chatId).map((r) => r.sender_id)
+    let candidate = null
+    let basis = null
+    if (!chatId.startsWith('-') && senders.length === 1 && senders[0] === chatId) {
+      candidate = chatId
+      basis = 'DM chat: private chat id is the user id, and that user is the sole stored sender'
+    } else if (senders.length === 1 && dmChatIds.has(senders[0])) {
+      candidate = senders[0]
+      basis = 'sole stored sender, corroborated by that user having their own DM chat with the bot'
+    } else if (senders.length === 1) {
+      basis = 'sole stored sender has no DM chat with the bot, so there is no evidence they are a real paired user (seeded fixture or pre-pairing row)'
+    } else {
+      basis = 'stored messages do not identify a single sender'
+    }
+    if (candidate) {
+      setChatOwner(db, chatId, candidate)
+      results.push({ chatId, outcome: 'backfilled', owner: candidate, basis })
+    } else {
+      results.push({ chatId, outcome: 'left-unowned', basis })
+    }
+  }
+  return results
+}
+
 const RANK_ORDER = `CASE rank WHEN 'needs-a-reply' THEN 0 WHEN 'worth-knowing' THEN 1 ELSE 2 END`
 
 // Pending cards in display order: needs-a-reply first, then worth-knowing,
