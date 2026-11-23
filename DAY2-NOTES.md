@@ -12,7 +12,7 @@
     users, pairing codes (stored hashed), sessions (stored hashed),
     messages with status pending/approved/dismissed, and a kv table
     holding the Telegram update offset.
-  - `app.mjs`: card API on 127.0.0.1:8787 (localhost only):
+  - `app.mjs`: card API on 127.0.0.1:8797 (localhost only):
     `POST /api/pair/claim` (rate-limited, 30 attempts / 10 min / IP),
     `GET /api/cards/top`, `GET /api/cards/next?after=<id>`,
     `POST /api/cards/:id/approve`, `POST /api/cards/:id/dismiss`.
