@@ -21,7 +21,17 @@ const db = openDb(process.env.TELEGLANCE_DB || path.join(root, 'data', 'teleglan
 const port = Number(process.env.PORT || 8797)
 // Day 4 write path: approving a card posts its drafted reply into the
 // originating chat from the bot account (honest Bot API attribution).
-const sendReply = (chatId, text, replyToMessageId) => sendMessage(token, chatId, text, replyToMessageId)
+// If Telegram rejects the reply link (original message deleted, or a
+// forwarded DM whose id is not in that chat), retry as a plain message:
+// the reply reaching the chat matters more than the thread link.
+const sendReply = async (chatId, text, replyToMessageId) => {
+  try {
+    return await sendMessage(token, chatId, text, replyToMessageId)
+  } catch (e) {
+    console.error('[teleglance] reply-linked send failed, retrying plain:', e.message)
+    return sendMessage(token, chatId, text)
+  }
+}
 createApp(db, { sendReply }).listen(port, '127.0.0.1', () => console.log(`[teleglance] api on 127.0.0.1:${port}`))
 startPolling(db, token, console, { triage: (m) => triageMessage(m) })
 console.log('[teleglance] bot polling started, triage:', process.env.GEMINI_API_KEY ? 'gemini' : 'heuristic-only')
