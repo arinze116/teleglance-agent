@@ -30,12 +30,18 @@ for setup only; all application code was built during the build week,
    record says so honestly.
 3. **One card.** The G2 app asks the backend for the top card and renders
    it inside the 576x288 display budget: sender, chat, message, rank, and
-   the drafted reply. An empty queue shows the assistant brief instead:
+   the drafted reply. Top means top: pending cards are ordered
+   needs-a-reply first, then worth-knowing, oldest first inside each rank,
+   so the card is the most important unhandled message, not just the
+   oldest. An empty queue shows the assistant brief instead:
    how much was filtered as noise and how much you have handled.
-4. **Read and write.** Tap (or an R1 ring press) approves: the bot posts
-   the drafted reply into the original chat. Scroll down peeks at the next
-   card; double-tap dismisses. If a post fails, the card stays on screen
-   with its failure recorded; nothing silently vanishes.
+4. **Read and write.** Sending is two steps, on purpose: the first tap
+   arms the send (the card shows an ARMED state with the reply), and a
+   second tap confirms it, and only then does the bot post the drafted
+   reply into the original chat. Scroll down peeks at the next card (and
+   cancels an armed send); double-tap dismisses. A scroll gesture can arm
+   a send but can never confirm one. If a post fails, the card stays on
+   screen with its failure recorded; nothing silently vanishes.
 5. **Pairing.** DM the bot, get a 6-digit code, enter it in the app. No
    Google sign-in (impossible in the G2 WebView) and no keys in the app.
 
@@ -53,9 +59,23 @@ for setup only; all application code was built during the build week,
   a group admin or turn off privacy mode in BotFather.
 - **Simulator quirk.** In evenhub-simulator 0.9.5 a tap arrives as
   `eventType` 1 (documented as scroll-top) and double-tap as 2, not the
-  SDK enum's 0 and 3. The app handles both mappings. This must be
-  re-verified on real G2 hardware: a real scroll-up must not count as a
-  tap. See `SIMULATOR-NOTES.md`.
+  SDK enum's 0 and 3. The app treats `eventType` 1 as arm-only: it can
+  start a send but never complete one, so even if a real scroll-up on G2
+  hardware produces the same event, scrolling cannot post a reply. The
+  gesture mapping must still be re-verified on real hardware. See
+  `SIMULATOR-NOTES.md`.
+- **Per-user scoping.** Cards are scoped to the paired user who brought
+  the bot to a chat: the user who added the bot to a group owns that
+  group's cards, and a DM belongs to its user. Another paired user cannot
+  see, approve, or dismiss those cards. The limit: chats where Telegram
+  does not identify who added the bot (channels, whose posts carry no
+  user) and rows ingested before ownership existed have no recorded
+  owner, and their cards are visible to any paired user. In the current
+  deployment there is exactly one operator, so this is a design limit
+  stated plainly, not a live exposure.
+- **Sessions expire.** A pairing session lasts 30 days, then the app must
+  pair again. Pairing codes are single-use, expire in 10 minutes, and are
+  generated with a cryptographic random source.
 - The SDK exposes no long-press event, so dismiss lives on double-tap.
 - Voice replies (Whisper) were cut at the feature freeze: the tap path
   was prioritised, per the build plan's quality-over-speed rule.
@@ -75,11 +95,32 @@ Telegram groups/DMs
                 cards/:id/approve, cards/:id/dismiss, brief
         |
   G2 glasses app (src/main.ts, Even Hub SDK 0.0.14)
-   one card, tap = send, scroll = next, double-tap = dismiss
+   one card, first tap arms the send, second tap sends,
+   scroll = next, double-tap = dismiss
 ```
 
+## How the glasses reach the backend
+
+The backend binds to 127.0.0.1 only, on the host it runs on. The glasses
+app is a WebView page that calls the relative path `/api/...`, so
+something in front of it must route those calls to the backend:
+
+- **Development and the recorded demo/proofs:** the app runs in the Even
+  Hub simulator on the same VPS as the backend. Vite serves the app and
+  proxies `/api` to 127.0.0.1:8797 (see `vite.config.ts`). Every proof in
+  this repo was produced over that path.
+- **A packaged app on real glasses** would need the same arrangement at
+  one remove: the `.ehpk` origin whitelisted in Even Hub, and the backend
+  reachable over HTTPS (for example a reverse proxy or tunnel in front of
+  127.0.0.1:8797 on the VPS). That public route is **not** part of the
+  proven demo path and has not been stood up yet; it is deployment work,
+  not a code change, because the app only ever calls relative `/api`
+  paths. Nothing in the app contains a host, a key, or a token.
+
 The backend binds to localhost only. Session tokens and pairing codes are
-stored SHA-256 hashed. API errors are generic codes; no internals leak.
+stored SHA-256 hashed; pairing codes are CSPRNG-generated and single-use,
+and sessions expire after 30 days. API errors are generic codes; no
+internals leak.
 The bot token and the Gemini key live only in the server-side `.env`
 (gitignored, never committed).
 
@@ -92,7 +133,7 @@ cp .env.example .env   # fill in TELEGRAM_BOT_TOKEN and GEMINI_API_KEY
 npm install
 npm run server         # backend + bot polling on 127.0.0.1:8797
 npm run dev            # glasses app dev server (Vite, proxies /api)
-npm run test:server    # API + triage tests (13)
+npm run test:server    # API, triage, DB, bot and scoping tests (22)
 ```
 
 Production on a VPS: run `server/index.mjs` under PM2
@@ -100,12 +141,23 @@ Production on a VPS: run `server/index.mjs` under PM2
 
 ## Demo
 
-See the demo video linked from the DoraHacks submission. It shows a real
-message arriving in a test group, the live Gemini ranking, the card on the
-(simulated) glasses with its drafted reply, one tap, and the reply landing
-in the chat from the bot. The end-to-end write path was also proven
-against the author's own Telegram DM: approving the card posted the
-drafted reply there, with Telegram's delivery recorded in the database.
+See the demo video linked from the DoraHacks submission. The strongest
+proof is the group one, and it is real: on 23 Nov 2026 the author added
+`@teleglancebot` to a live group ("Testing."), promoted it to admin, and
+posted "Can you confirm the demo session is still on for today?" The
+backend ingested it, Gemini ranked it needs-a-reply and drafted the
+reply, the card was captured live in the simulator, and approving it
+through the real API posted the reply into the group, threaded to the
+original message. The production database records that message as
+approved with delivery_status sent, and the author's screenshot shows the
+bot's threaded reply in the group at 16:48. The same write path was
+proven earlier against the author's own Telegram DM.
+
+Channel intake uses the identical code path as group intake (the bot
+accepts `channel_post` updates, and an intake test covers it), but it has
+not yet been exercised against a real channel: that proof needs a test
+channel with the bot as admin, which is a one-minute owner action still
+outstanding.
 
 ## Build log
 
