@@ -23,10 +23,17 @@ messages get a short drafted reply in your voice. Noise never reaches you.
 
 On the Even G2 glasses you see one card at a time, inside the 576x288
 budget: the most important message, its rank, and the reply already
-written. Tap (or press the R1 ring) and the bot posts the reply into the
-chat. Scroll for the next card; double-tap to dismiss. When nothing needs
+written. A first tap arms the send and a second tap posts the reply into
+the chat. Scroll for the next card; double-tap to dismiss. When nothing needs
 you, the glasses show the assistant brief instead: how much was filtered
 as noise and how much you handled.
+
+Channels can also answer themselves: auto-reply is on by default for
+channels, so a needs-a-reply channel post gets its drafted reply posted
+automatically, marked as auto-sent in the record so it never reads as a
+human approval. Groups stay approve-first from the glasses, and
+/auto on or /auto off changes the behaviour per chat. Judges can test
+the whole loop hands-off in a channel, or approve-first in a group.
 
 Existing glasses messaging apps show you everything and need a desktop
 running. TeleGlance is native Telegram Bot API, needs no desktop, and the

@@ -42,7 +42,19 @@ for setup only; all application code was built during the build week,
    cancels an armed send); double-tap dismisses. A scroll gesture can arm
    a send but can never confirm one. If a post fails, the card stays on
    screen with its failure recorded; nothing silently vanishes.
-5. **Pairing.** DM the bot, get a 6-digit code, enter it in the app. No
+5. **Auto-reply for channels.** A channel has no approval thread, so
+   channels auto-reply by default: when a channel post is triaged
+   needs-a-reply, the bot posts the drafted reply itself, as a channel
+   post, and the record is marked auto-sent, never as a human approval.
+   Groups and DMs stay approve-first. Any chat can be changed with
+   `/auto on` or `/auto off`: in a group, by the chat's owner or a group
+   admin; in a channel, by posting the command in the channel (only
+   admins can post, so the command is its own proof); from a DM, with
+   `/auto <chatId> on` or `off` for chats you own. Auto-reply only ever
+   fires for needs-a-reply with a draft: worth-knowing and noise never
+   post, and a failed auto-send returns the card to pending for manual
+   approval instead of retrying in a loop.
+6. **Pairing.** DM the bot, get a 6-digit code, enter it in the app. No
    Google sign-in (impossible in the G2 WebView) and no keys in the app.
 
 ## Honest limits
@@ -78,6 +90,11 @@ for setup only; all application code was built during the build week,
   their cards are visible to any paired user. In the current deployment
   there is exactly one operator, so this is a design limit stated
   plainly, not a live exposure.
+- **Auto-sent replies are marked, not hidden.** An automatic post is
+  stored as approved with an `auto_sent` flag (exposed as `autoSent` in
+  the card API), so the brief and the history distinguish bot-posted
+  approvals from human ones. Turning a channel's auto-reply off returns
+  its posts to the same pending queue as everything else.
 - **Sessions expire.** A pairing session lasts 30 days, then the app must
   pair again. Pairing codes are single-use, expire in 10 minutes, and are
   generated with a cryptographic random source.
@@ -93,7 +110,7 @@ Telegram groups/DMs
    @teleglancebot  (Bot API long polling)
         |
   Node.js backend (this repo, server/)
-   - bot.mjs    intake + pairing codes + posting replies
+   - bot.mjs    intake + pairing codes + posting replies + /auto auto-reply
    - triage.mjs Gemini ranking + draft replies (heuristic fallback)
    - db.mjs     SQLite: users, pairing codes, sessions, messages
    - app.mjs    card API: pair/claim, cards/top, cards/next,
@@ -138,7 +155,7 @@ cp .env.example .env   # fill in TELEGRAM_BOT_TOKEN and GEMINI_API_KEY
 npm install
 npm run server         # backend + bot polling on 127.0.0.1:8797
 npm run dev            # glasses app dev server (Vite, proxies /api)
-npm run test:server    # API, triage, DB, bot, scoping and backfill tests (24)
+npm run test:server    # API, triage, DB, bot, scoping, backfill and auto-reply tests (35)
 ```
 
 Production on a VPS: run `server/index.mjs` under PM2
@@ -158,11 +175,14 @@ approved with delivery_status sent, and the author's screenshot shows the
 bot's threaded reply in the group at 16:48. The same write path was
 proven earlier against the author's own Telegram DM.
 
-Channel intake uses the identical code path as group intake (the bot
-accepts `channel_post` updates, and an intake test covers it), but it has
-not yet been exercised against a real channel: that proof needs a test
-channel with the bot as admin, which is a one-minute owner action still
-outstanding.
+Channel intake is proven live too: on 23 Nov 2026 the author created a
+channel ("Testing"), added the bot as admin, and posted the same
+demo-session question. It arrived as a genuine `channel_post`, was ranked
+needs-a-reply, and got a draft. When auto-reply shipped later that day,
+that pending card became the first live auto-reply proof: the draft was
+posted into the channel automatically, and the database records it as
+approved with delivery_status sent and the auto-sent flag set, distinct
+from every human approval.
 
 ## Build log
 
